@@ -1,0 +1,22 @@
+# Python virtual environment - regenerate with ./setup.sh
+venv/
+__pycache__/
+*.pyc
+
+# Downloaded third-party tools - regenerate with ./setup.sh
+tools/ffdec/
+tools/ruffle-web/
+
+# Test SWF files - these are copyrighted Flash cartoons used for local
+# testing only and must never be committed or pushed anywhere.
+test_samples/
+
+# Conversion output
+Converted/
+**/Converted/
+
+# macOS
+.DS_Store
+
+# Claude Code local session/plan state
+.claude/
