@@ -106,8 +106,9 @@ generic "command failed" message.
 
 **Prebuilt app (macOS Apple Silicon, Windows, Linux):** grab the latest
 build for your platform from the
-[Releases page](../../releases) - no Python, no Homebrew, nothing else to
-install. ffmpeg and the Ruffle web player are bundled inside.
+[v1.0.0 Release](https://github.com/tvdirksholar/SWFT/releases/tag/v1.0.0) -
+no Python, no Homebrew, nothing else to install. ffmpeg and the Ruffle web
+player are bundled inside.
 
 - **macOS**: open the `.dmg`, drag SWFT into Applications. The app isn't
   code-signed/notarized (that requires a paid Apple Developer account), so
