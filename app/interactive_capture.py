@@ -25,7 +25,10 @@ _HARNESS_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <style>
-  html, body {{ margin:0; padding:0; background:#222; overflow:hidden; width:100%; height:100%; }}
+  html, body {{
+    margin:0; padding:0; background:#222; overflow:hidden; width:100%; height:100%;
+    display:flex; align-items:center; justify-content:center;
+  }}
   #player-container {{ width: 100%; height: 100%; }}
   ruffle-player {{ width: 100%; height: 100%; }}
   #status {{
@@ -43,8 +46,13 @@ _HARNESS_TEMPLATE = """<!doctype html>
 // Ruffle sizes its internal canvas from this container's rendered CSS size,
 // so captureStream() would drift to whatever size the panel happens to be
 // at record time unless we pin it. startRecording() locks the container to
-// this fixed, deliberate resolution for the recording's duration; the
-// onstop handler below lets it go responsive again afterward.
+// this fixed, deliberate resolution for the recording's duration - but a
+// pinned pixel size can be bigger or smaller than the actual on-screen
+// viewport, so it's also visually scaled (via CSS transform, which doesn't
+// affect the canvas's real backing-store resolution) to letterbox-fit
+// within the viewport instead of overflowing past the window edge or
+// shrinking into a corner. The onstop handler below removes the scale and
+// lets it go responsive again afterward.
 const RECORD_WIDTH = {width};
 const RECORD_HEIGHT = {height};
 
@@ -105,6 +113,8 @@ window.startRecording = function() {{
   const container = document.getElementById('player-container');
   container.style.width = RECORD_WIDTH + 'px';
   container.style.height = RECORD_HEIGHT + 'px';
+  const scale = Math.min(window.innerWidth / RECORD_WIDTH, window.innerHeight / RECORD_HEIGHT);
+  container.style.transform = 'scale(' + scale + ')';
   setStatus('locking recording resolution...');
 
   // Ruffle's resize reaction to the container's new CSS size isn't
@@ -136,6 +146,7 @@ window.startRecording = function() {{
       // Recording's done - let the live view fill the panel again.
       container.style.width = '100%';
       container.style.height = '100%';
+      container.style.transform = '';
       setStatus('saved');
     }};
     window.__mediaRecorder.start();

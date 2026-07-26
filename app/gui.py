@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
@@ -116,6 +116,9 @@ class InteractiveCapturePanel(QWidget):
 
     fullscreen_clicked = Signal()
     cleared = Signal()
+    recording_started = Signal()
+    capture_saved = Signal()
+    capture_failed = Signal()
 
     def __init__(self, audio_controls: AudioExportControls, parent=None):
         super().__init__(parent)
@@ -223,6 +226,7 @@ class InteractiveCapturePanel(QWidget):
             self._recording = True
             self.record_btn.setText("Stop && Save")
             self.status_label.setText("Recording - interact with the cartoon now.")
+            self.recording_started.emit()
         else:
             QMessageBox.warning(self, "Could not start recording", f"Player said: {result}")
 
@@ -240,21 +244,33 @@ class InteractiveCapturePanel(QWidget):
         webm_path = self.download_dir / "capture.webm"
         self.status_label.setText("Transcoding...")
         log_lines: list[str] = []
+        # Export Video/Export Audio/Audio Format are read live here (rather
+        # than the export_mode/audio_format cached at load_swf() time)
+        # because they're pure post-hoc ffmpeg options - the user can
+        # legitimately change their mind about them any time up until the
+        # actual transcode, unlike the recording resolution which is already
+        # baked into the capture that just finished.
+        export_mode = self.audio_controls.export_mode() or self.export_mode
+        audio_format = self.audio_controls.audio_format_key()
+        audio_quality_key = self.audio_controls.audio_quality_key()
+        self.output_path = self.output_path.with_suffix(_output_extension(export_mode, audio_format))
         try:
             converter.transcode_capture(
                 webm_path,
                 self.output_path,
                 self.quality_key,
                 log=log_lines.append,
-                audio_quality_key=self.audio_quality_key,
-                export_mode=self.export_mode,
-                audio_format=self.audio_format,
+                audio_quality_key=audio_quality_key,
+                export_mode=export_mode,
+                audio_format=audio_format,
             )
             self.status_label.setText(f"Saved -> {self.output_path}")
+            self.capture_saved.emit()
             QMessageBox.information(self, "Saved", f"Interactive capture saved to:\n{self.output_path}")
         except Exception as exc:  # noqa: BLE001
             detail = "\n".join(log_lines[-15:])
             message = f"{exc}\n\n{detail}" if detail else str(exc)
+            self.capture_failed.emit()
             QMessageBox.warning(self, "Transcode failed", message)
         self._recording = False
         self.refresh_record_enabled(self.audio_controls.export_mode() is not None)
@@ -324,6 +340,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self.input_files: list[Path] = []
+        self.file_statuses: list[str] = []
         self.output_dir: Path | None = None
         self._loaded_monitor_path: Path | None = None
 
@@ -337,6 +354,9 @@ class MainWindow(QMainWindow):
         self.capture_panel = InteractiveCapturePanel(audio_controls=self.audio_controls, parent=self)
         self.capture_panel.fullscreen_clicked.connect(self.on_toggle_fullscreen)
         self.capture_panel.cleared.connect(self._on_monitor_cleared)
+        self.capture_panel.recording_started.connect(lambda: self._set_status_for_loaded("processing"))
+        self.capture_panel.capture_saved.connect(lambda: self._set_status_for_loaded("completed"))
+        self.capture_panel.capture_failed.connect(lambda: self._set_status_for_loaded("pending"))
         self.capture_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         central = QWidget()
@@ -381,10 +401,13 @@ class MainWindow(QMainWindow):
         add_files_btn.clicked.connect(self.on_add_files)
         add_folder_btn = QPushButton("Add Folder...")
         add_folder_btn.clicked.connect(self.on_add_folder)
+        remove_btn = QPushButton("Remove Selected")
+        remove_btn.clicked.connect(self.on_remove_selected)
         clear_btn = QPushButton("Clear List")
         clear_btn.clicked.connect(self.on_clear)
         toolbar.addWidget(add_files_btn)
         toolbar.addWidget(add_folder_btn)
+        toolbar.addWidget(remove_btn)
         toolbar.addWidget(clear_btn)
         layout.addLayout(toolbar)
 
@@ -396,6 +419,9 @@ class MainWindow(QMainWindow):
         self.table.doubleClicked.connect(lambda _: self.on_add_files())
         self.table.empty_area_double_clicked.connect(self.on_add_files)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        remove_shortcut = QShortcut(QKeySequence.StandardKey.Delete, self.table)
+        remove_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        remove_shortcut.activated.connect(self.on_remove_selected)
         layout.addWidget(self.table)
 
         out_row = QHBoxLayout()
@@ -487,8 +513,32 @@ class MainWindow(QMainWindow):
         if not self.capture_panel.request_clear():
             return  # user declined to discard the in-progress recording - leave the list alone too
         self.input_files.clear()
+        self.file_statuses.clear()
         self.table.setRowCount(0)
         self._loaded_monitor_path = None
+
+    def on_remove_selected(self) -> None:
+        rows = sorted({idx.row() for idx in self.table.selectedIndexes()}, reverse=True)
+        if not rows:
+            return
+        removed_paths = [self.input_files[r] for r in rows]
+        if self._loaded_monitor_path in removed_paths and self.capture_panel.has_active_recording():
+            reply = QMessageBox.question(
+                self,
+                "Recording in progress",
+                "A recording is currently in progress for a file you're removing. "
+                "Removing it will discard the recording. Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        for row in rows:
+            del self.input_files[row]
+            del self.file_statuses[row]
+            self.table.removeRow(row)
+        if self._loaded_monitor_path in removed_paths:
+            self.capture_panel.clear()
+            self._loaded_monitor_path = None
 
     def _on_monitor_cleared(self) -> None:
         self._loaded_monitor_path = None
@@ -544,9 +594,28 @@ class MainWindow(QMainWindow):
             if f in self.input_files:
                 continue
             self.input_files.append(f)
+            self.file_statuses.append("pending")
             row = self.table.rowCount()
             self.table.insertRow(row)
             self.table.setItem(row, 0, QTableWidgetItem(str(f)))
+
+    _STATUS_COLORS = {"processing": QColor("#e67e22"), "completed": QColor("#27ae60")}
+
+    def _set_row_status(self, row: int, status: str) -> None:
+        self.file_statuses[row] = status
+        item = self.table.item(row, 0)
+        if item is None:
+            return
+        item.setData(Qt.ItemDataRole.ForegroundRole, self._STATUS_COLORS.get(status))
+
+    def _set_status_for_loaded(self, status: str) -> None:
+        if self._loaded_monitor_path is None:
+            return
+        try:
+            row = self.input_files.index(self._loaded_monitor_path)
+        except ValueError:
+            return
+        self._set_row_status(row, status)
 
     def _on_export_validity_changed(self, valid: bool) -> None:
         if hasattr(self, "capture_panel"):
