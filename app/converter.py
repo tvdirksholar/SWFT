@@ -8,29 +8,23 @@ module provides the pieces that path depends on:
   - Quality/Resolution/Audio presets shared by the GUI's controls.
   - read_swf_metadata()/resolve_target_size(), used to size the live capture
     to a deliberate, consistent resolution regardless of the on-screen
-    panel's size.
+    panel's size. Metadata is read directly from the SWF's own binary
+    header (a small, stable, publicly documented format) with no external
+    dependency - no Java, no FFDec.
   - transcode_capture(), which re-encodes a recorded webm into the final
-    MP4/audio-only file at the chosen quality settings.
-
-FFDec (JPEXS Free Flash Decompiler) is still bundled and used for reading a
-SWF's header metadata (frame rate, stage size) via its -swf2xml output; it's
-no longer used for rendering, since there's no headless batch pipeline
-anymore.
+    MP4/audio-only file at the chosen quality settings, via ffmpeg.
 """
 
 from __future__ import annotations
 
-import os
-import re
-import shutil
+import struct
 import subprocess
-import tempfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-FFDEC_SH = PROJECT_ROOT / "tools" / "ffdec" / "ffdec.sh"
+import runtime_paths
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[float], None]  # 0.0 - 1.0
@@ -114,29 +108,6 @@ def audio_only_extension(audio_format: str) -> str:
     return AUDIO_FORMATS[audio_format]["ext"]
 
 
-def _java_env() -> dict:
-    java_home = os.environ.get("SWF2MP4_JAVA_HOME")
-    if not java_home:
-        if shutil.which("brew"):
-            try:
-                java_home = subprocess.run(
-                    ["brew", "--prefix", "openjdk"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
-            except subprocess.CalledProcessError:
-                java_home = None
-    if not java_home:
-        raise ConversionError(
-            "Could not locate a Java runtime. Install it with: brew install openjdk"
-        )
-    env = dict(os.environ)
-    env["JAVA_HOME"] = java_home
-    env["PATH"] = f"{java_home}/bin:" + env.get("PATH", "")
-    return env
-
-
 def _run(cmd: list[str], log: LogFn, **kwargs) -> subprocess.CompletedProcess:
     log(f"$ {' '.join(str(c) for c in cmd)}")
     proc = subprocess.run(cmd, capture_output=True, text=True, **kwargs)
@@ -157,42 +128,90 @@ class SwfMetadata:
     frame_count: int
 
 
-def _swf2xml(swf_path: Path, log: LogFn, env: dict) -> str:
-    with tempfile.TemporaryDirectory() as tmp:
-        xml_path = Path(tmp) / "dump.xml"
-        _run([str(FFDEC_SH), "-swf2xml", str(swf_path), str(xml_path)], log, env=env)
-        return xml_path.read_text(encoding="utf-8", errors="ignore")
+class _BitReader:
+    """MSB-first bit reader over a bytes object, used only for the SWF
+    header's variable-width RECT structure."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0  # index of the next unread byte
+        self._buffer = 0
+        self._bits_left = 0
+
+    def read_bits(self, n: int) -> int:
+        value = 0
+        remaining = n
+        while remaining > 0:
+            if self._bits_left == 0:
+                self._buffer = self.data[self.pos]
+                self.pos += 1
+                self._bits_left = 8
+            take = min(remaining, self._bits_left)
+            shift = self._bits_left - take
+            chunk = (self._buffer >> shift) & ((1 << take) - 1)
+            value = (value << take) | chunk
+            self._bits_left -= take
+            remaining -= take
+        return value
+
+    def read_signed_bits(self, n: int) -> int:
+        value = self.read_bits(n)
+        if value & (1 << (n - 1)):
+            value -= 1 << n
+        return value
 
 
-def _parse_metadata(xml_text: str, swf_path: Path) -> SwfMetadata:
-    head = xml_text[:4000]
-    rate_match = re.search(r'frameRate="([\d.]+)"', head)
-    count_match = re.search(r'frameCount="(\d+)"', head)
-    rect_match = re.search(
-        r'<displayRect[^>]*Xmax="(-?\d+)"[^>]*Xmin="(-?\d+)"[^>]*Ymax="(-?\d+)"[^>]*Ymin="(-?\d+)"', head
-    )
-    if not rect_match:
-        rect_match = re.search(
-            r'<displayRect[^>]*Ymax="(-?\d+)"[^>]*Ymin="(-?\d+)"[^>]*Xmax="(-?\d+)"[^>]*Xmin="(-?\d+)"', head
+def read_swf_metadata(swf_path: Path, log: LogFn) -> SwfMetadata:
+    """Read frame rate, stage size, and frame count directly from the SWF's
+    own binary header - a small, stable, publicly documented format
+    (signature, version, RECT, frame rate, frame count). No external tool
+    or runtime required."""
+    with open(swf_path, "rb") as f:
+        raw = f.read()
+
+    if len(raw) < 8:
+        raise ConversionError(f"Not a valid SWF file: {swf_path.name}")
+
+    signature = raw[0:3]
+    version = raw[3]
+
+    if signature == b"FWS":
+        body = raw[8:]
+    elif signature == b"CWS":
+        try:
+            body = zlib.decompress(raw[8:])
+        except zlib.error as exc:
+            raise ConversionError(f"Could not decompress {swf_path.name} (zlib): {exc}")
+    elif signature == b"ZWS":
+        raise ConversionError(
+            f"{swf_path.name} uses LZMA compression (SWF 13+/Flash Player 11+) - "
+            "unsupported, and very unusual for content this old."
         )
-    if not rate_match or not rect_match or not count_match:
-        raise ConversionError(f"Could not parse SWF header metadata for {swf_path.name}")
+    else:
+        raise ConversionError(f"Not a recognized SWF file (bad signature): {swf_path.name}")
 
-    frame_rate = float(rate_match.group(1))
-    frame_count = int(count_match.group(1))
-    xmax, xmin, ymax, ymin = (int(g) for g in rect_match.groups())
+    reader = _BitReader(body)
+    nbits = reader.read_bits(5)
+    xmin = reader.read_signed_bits(nbits)
+    xmax = reader.read_signed_bits(nbits)
+    ymin = reader.read_signed_bits(nbits)
+    ymax = reader.read_signed_bits(nbits)
+
+    pos = reader.pos  # byte-aligned position right after the RECT
+    if pos + 4 > len(body):
+        raise ConversionError(f"Truncated SWF header: {swf_path.name}")
+
+    frame_rate_raw = struct.unpack_from("<H", body, pos)[0]
+    frame_count = struct.unpack_from("<H", body, pos + 2)[0]
+
+    log(f"Read SWF header for {swf_path.name}: SWF v{version}")
+
     return SwfMetadata(
-        frame_rate=frame_rate,
+        frame_rate=frame_rate_raw / 256.0,
         width_px=round((xmax - xmin) / 20),
         height_px=round((ymax - ymin) / 20),
         frame_count=frame_count,
     )
-
-
-def read_swf_metadata(swf_path: Path, log: LogFn) -> SwfMetadata:
-    env = _java_env()
-    xml_text = _swf2xml(swf_path, log, env)
-    return _parse_metadata(xml_text, swf_path)
 
 
 def _resolve_zoom(meta: SwfMetadata, resolution_key: str) -> float:
@@ -225,14 +244,15 @@ def transcode_capture(
     """Transcode a live interactive-capture recording (webm/vp9+opus) into
     the final MP4 or audio-only file at the chosen quality settings."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg = runtime_paths.ffmpeg_path()
 
     if export_mode == EXPORT_AUDIO_ONLY:
-        cmd = ["ffmpeg", "-y", "-i", str(webm_path), "-vn", *AUDIO_FORMATS[audio_format]["codec_args"], str(out_path)]
+        cmd = [ffmpeg, "-y", "-i", str(webm_path), "-vn", *AUDIO_FORMATS[audio_format]["codec_args"], str(out_path)]
         _run(cmd, log)
         return
 
     video_preset = QUALITY_PRESETS[quality_key]
-    cmd = ["ffmpeg", "-y", "-i", str(webm_path), *video_preset.video_args]
+    cmd = [ffmpeg, "-y", "-i", str(webm_path), *video_preset.video_args]
     if export_mode == EXPORT_VIDEO_ONLY:
         cmd += ["-an"]
     else:

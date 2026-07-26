@@ -3,9 +3,10 @@ venv/
 __pycache__/
 *.pyc
 
-# Downloaded third-party tools - regenerate with ./setup.sh
-tools/ffdec/
+# Downloaded/generated third-party tools - regenerate with ./setup.sh or
+# packaging/bundle_ffmpeg_macos.sh / packaging/fetch_ffmpeg.py
 tools/ruffle-web/
+tools/ffmpeg-bin/
 
 # Test SWF files - these are copyrighted Flash cartoons used for local
 # testing only and must never be committed or pushed anywhere.
@@ -14,6 +15,11 @@ test_samples/
 # Conversion output
 Converted/
 **/Converted/
+
+# PyInstaller build output
+build/
+dist/
+*.spec
 
 # macOS
 .DS_Store

@@ -14,8 +14,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RUFFLE_WEB_DIR = PROJECT_ROOT / "tools" / "ruffle-web"
+import runtime_paths
+
+RUFFLE_WEB_DIR = runtime_paths.data_root() / "tools" / "ruffle-web"
 
 mimetypes.add_type("application/wasm", ".wasm")
 

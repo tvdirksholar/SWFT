@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Builds a standalone SWFT app for the current platform via PyInstaller:
+a macOS .app (+ .dmg), or a Windows/Linux onedir folder. Run once per target
+platform - PyInstaller does not cross-compile, which is why CI builds each
+platform on its own native runner (see .github/workflows/build.yml).
+
+Prerequisites:
+  - tools/ruffle-web/ (from ./setup.sh, or downloaded manually)
+  - tools/ffmpeg-bin/bin/<ffmpeg or ffmpeg.exe> - a *static*, self-contained
+    ffmpeg with no external library dependencies. Optional: if missing, the
+    build still succeeds but the packaged app falls back to a
+    system-installed ffmpeg on PATH instead of being fully standalone.
+      * macOS: a plain `brew install ffmpeg` copy is NOT self-contained (it
+        depends on Homebrew's own .dylib files) - run
+        packaging/bundle_ffmpeg_macos.sh first, which uses dylibbundler to
+        produce tools/ffmpeg-bin/bin/ffmpeg + tools/ffmpeg-bin/libs/*.dylib.
+      * Windows/Linux: download a static build (e.g. BtbN/FFmpeg-Builds) and
+        place the executable at tools/ffmpeg-bin/bin/ffmpeg[.exe].
+  - PyInstaller installed: pip install -r packaging/requirements-build.txt
+"""
+
+from __future__ import annotations
+
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_ENTRY = ROOT / "app" / "gui.py"
+DIST = ROOT / "dist"
+RUFFLE_WEB = ROOT / "tools" / "ruffle-web"
+FFMPEG_BIN = ROOT / "tools" / "ffmpeg-bin"
+
+APP_NAME = "SWFT"
+
+
+def run(cmd: list[str], **kwargs) -> None:
+    print("$", " ".join(str(c) for c in cmd))
+    subprocess.run(cmd, check=True, **kwargs)
+
+
+def main() -> None:
+    system = platform.system()
+    if not RUFFLE_WEB.exists():
+        sys.exit(f"Missing {RUFFLE_WEB} - run ./setup.sh first.")
+
+    data_sep = ";" if system == "Windows" else ":"
+    pyinstaller_cmd = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--name",
+        APP_NAME,
+        "--noconfirm",
+        "--windowed",
+        "--paths",
+        str(ROOT / "app"),
+        "--add-data",
+        f"{RUFFLE_WEB}{data_sep}tools/ruffle-web",
+        str(APP_ENTRY),
+    ]
+    run(pyinstaller_cmd, cwd=ROOT)
+
+    _bundle_ffmpeg(system)
+
+    if system == "Darwin":
+        _make_dmg()
+
+    print(f"\nDone. Output in {DIST}")
+
+
+def _bundle_ffmpeg(system: str) -> None:
+    ffmpeg_name = "ffmpeg.exe" if system == "Windows" else "ffmpeg"
+    src_bin = FFMPEG_BIN / "bin" / ffmpeg_name
+    if not src_bin.exists():
+        print(
+            f"NOTE: {src_bin} not found - shipping without a bundled ffmpeg. "
+            "The app will fall back to a system-installed ffmpeg on PATH."
+        )
+        return
+
+    dest_base = (DIST / f"{APP_NAME}.app" / "Contents" / "Frameworks") if system == "Darwin" else (DIST / APP_NAME)
+
+    dest_bin_dir = dest_base / "bin"
+    dest_bin_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_bin, dest_bin_dir / ffmpeg_name)
+    if system != "Windows":
+        (dest_bin_dir / ffmpeg_name).chmod(0o755)
+
+    libs_dir = FFMPEG_BIN / "libs"
+    if libs_dir.exists():
+        shutil.copytree(libs_dir, dest_base / "libs", dirs_exist_ok=True)
+
+    print(f"Bundled ffmpeg into {dest_bin_dir}")
+
+
+def _make_dmg() -> None:
+    app_path = DIST / f"{APP_NAME}.app"
+    dmg_path = DIST / f"{APP_NAME}.dmg"
+    dmg_path.unlink(missing_ok=True)
+    run(
+        [
+            "hdiutil",
+            "create",
+            "-volname",
+            APP_NAME,
+            "-srcfolder",
+            str(app_path),
+            "-ov",
+            "-format",
+            "UDZO",
+            str(dmg_path),
+        ]
+    )
+    print(f"Created {dmg_path}")
+
+
+if __name__ == "__main__":
+    main()
