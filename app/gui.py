@@ -695,6 +695,7 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    runtime_paths.fix_macos_webengine_helper()
     app = QApplication(sys.argv)
     app.setOrganizationName("SWFT")
     app.setApplicationName("SWFT")

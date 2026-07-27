@@ -80,6 +80,14 @@ def main() -> None:
     _bundle_ffmpeg(system)
 
     if system == "Darwin":
+        # PyInstaller ad-hoc-signs the .app as its last build step, but
+        # _bundle_ffmpeg() above adds files to it afterward - that leaves a
+        # signature that no longer matches the bundle's actual contents.
+        # Gatekeeper doesn't treat that as "unsigned" (which is recoverable
+        # via right-click > Open); it treats it as "damaged" and refuses to
+        # open it at all, with no override. Re-sign after all files are in
+        # place so the signature actually covers what's shipped.
+        _resign_macos_app()
         _make_dmg()
 
     print(f"\nDone. Output in {DIST}")
@@ -108,6 +116,47 @@ def _bundle_ffmpeg(system: str) -> None:
         shutil.copytree(libs_dir, dest_base / "libs", dirs_exist_ok=True)
 
     print(f"Bundled ffmpeg into {dest_bin_dir}")
+
+
+def _resign_macos_app() -> None:
+    app_path = DIST / f"{APP_NAME}.app"
+    contents = app_path / "Contents"
+
+    # `codesign --deep` trips over Qt's Frameworks/Versions symlink layout
+    # ("embedded framework contains modified or invalid version") - sign
+    # bottom-up by hand instead: loose dylibs/.so files, then each
+    # .framework bundle (deepest first), then the bundled ffmpeg binary,
+    # then finally the .app itself (no --deep needed - everything inside
+    # is already properly signed by that point).
+    for dylib in contents.rglob("*.dylib"):
+        run(["codesign", "--force", "--sign", "-", str(dylib)])
+    for so_file in contents.rglob("*.so"):
+        run(["codesign", "--force", "--sign", "-", str(so_file)])
+    for fw in sorted(contents.rglob("*.framework"), key=lambda p: -len(p.parts)):
+        run(["codesign", "--force", "--sign", "-", str(fw)])
+    ffmpeg_bin = contents / "Frameworks" / "bin" / "ffmpeg"
+    if ffmpeg_bin.exists():
+        run(["codesign", "--force", "--sign", "-", str(ffmpeg_bin)])
+
+    run(["codesign", "--force", "--sign", "-", str(app_path)])
+
+    # `codesign --verify --deep --strict` is known to false-positive on
+    # QtWebEngineCore.framework's embedded-Chromium bundle layout even when
+    # the app is genuinely fine to launch. spctl is what macOS itself
+    # actually consults to decide whether to show the recoverable
+    # "unidentified developer" prompt (expected for an ad-hoc/unnotarized
+    # app - see README) versus the unrecoverable "is damaged" one, so
+    # check that instead of chasing strict-verify purity.
+    result = subprocess.run(
+        ["spctl", "-a", "-vv", "--type", "execute", str(app_path)],
+        capture_output=True,
+        text=True,
+    )
+    output = (result.stdout + result.stderr).strip()
+    print(output)
+    if "sealed resource" in output or "damaged" in output:
+        sys.exit("App bundle signature is broken (Gatekeeper would refuse to open it) - see output above.")
+    print("Re-signed app bundle (ad-hoc, bottom-up) after adding ffmpeg")
 
 
 def _make_dmg() -> None:
