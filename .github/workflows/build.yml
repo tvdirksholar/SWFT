@@ -27,6 +27,8 @@ jobs:
 
       - name: Download Ruffle web build
         run: ./venv/bin/python packaging/fetch_ruffle.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Bundle self-contained ffmpeg
         run: ./packaging/bundle_ffmpeg_macos.sh
@@ -56,6 +58,8 @@ jobs:
 
       - name: Download Ruffle web build
         run: venv\Scripts\python packaging\fetch_ruffle.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download static ffmpeg
         run: venv\Scripts\python packaging\fetch_ffmpeg.py
@@ -97,6 +101,8 @@ jobs:
 
       - name: Download Ruffle web build
         run: ./venv/bin/python packaging/fetch_ruffle.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download static ffmpeg
         run: ./venv/bin/python packaging/fetch_ffmpeg.py
