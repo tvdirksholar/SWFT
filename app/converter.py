@@ -17,7 +17,6 @@ module provides the pieces that path depends on:
 
 from __future__ import annotations
 
-import struct
 import subprocess
 import zlib
 from dataclasses import dataclass
@@ -27,7 +26,6 @@ from typing import Callable, Optional
 import runtime_paths
 
 LogFn = Callable[[str], None]
-ProgressFn = Callable[[float], None]  # 0.0 - 1.0
 
 
 class ConversionError(RuntimeError):
@@ -37,19 +35,16 @@ class ConversionError(RuntimeError):
 @dataclass
 class QualityPreset:
     name: str
-    description: str
     video_args: list[str]
 
 
 QUALITY_PRESETS: dict[str, QualityPreset] = {
     "lossless": QualityPreset(
         name="Lossless (recommended)",
-        description="H.264 CRF 0 - mathematically lossless video, largest files.",
         video_args=["-c:v", "libx264", "-preset", "slow", "-crf", "0", "-pix_fmt", "yuv420p"],
     ),
     "visually_lossless": QualityPreset(
         name="Visually Lossless (smaller files)",
-        description="H.264 CRF 12 - indistinguishable from source, much smaller files.",
         video_args=["-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p"],
     ),
 }
@@ -58,24 +53,20 @@ QUALITY_PRESETS: dict[str, QualityPreset] = {
 @dataclass
 class AudioPreset:
     name: str
-    description: str
     audio_args: list[str]
 
 
 AUDIO_QUALITY_PRESETS: dict[str, AudioPreset] = {
     "audio_high": AudioPreset(
         name="High (320kbps AAC)",
-        description="Highest quality, largest audio size.",
         audio_args=["-c:a", "aac", "-b:a", "320k"],
     ),
     "audio_medium": AudioPreset(
         name="Medium (192kbps AAC)",
-        description="Good quality, smaller files.",
         audio_args=["-c:a", "aac", "-b:a", "192k"],
     ),
     "audio_low": AudioPreset(
         name="Low (128kbps AAC)",
-        description="Smallest files, noticeable quality loss.",
         audio_args=["-c:a", "aac", "-b:a", "128k"],
     ),
 }
@@ -122,10 +113,8 @@ def _run(cmd: list[str], log: LogFn, **kwargs) -> subprocess.CompletedProcess:
 
 @dataclass
 class SwfMetadata:
-    frame_rate: float
     width_px: int
     height_px: int
-    frame_count: int
 
 
 class _BitReader:
@@ -162,10 +151,9 @@ class _BitReader:
 
 
 def read_swf_metadata(swf_path: Path, log: LogFn) -> SwfMetadata:
-    """Read frame rate, stage size, and frame count directly from the SWF's
-    own binary header - a small, stable, publicly documented format
-    (signature, version, RECT, frame rate, frame count). No external tool
-    or runtime required."""
+    """Read the stage size directly from the SWF's own binary header - a
+    small, stable, publicly documented format (signature, version, RECT).
+    No external tool or runtime required."""
     with open(swf_path, "rb") as f:
         raw = f.read()
 
@@ -197,20 +185,11 @@ def read_swf_metadata(swf_path: Path, log: LogFn) -> SwfMetadata:
     ymin = reader.read_signed_bits(nbits)
     ymax = reader.read_signed_bits(nbits)
 
-    pos = reader.pos  # byte-aligned position right after the RECT
-    if pos + 4 > len(body):
-        raise ConversionError(f"Truncated SWF header: {swf_path.name}")
-
-    frame_rate_raw = struct.unpack_from("<H", body, pos)[0]
-    frame_count = struct.unpack_from("<H", body, pos + 2)[0]
-
     log(f"Read SWF header for {swf_path.name}: SWF v{version}")
 
     return SwfMetadata(
-        frame_rate=frame_rate_raw / 256.0,
         width_px=round((xmax - xmin) / 20),
         height_px=round((ymax - ymin) / 20),
-        frame_count=frame_count,
     )
 
 

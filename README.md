@@ -1,4 +1,4 @@
-# SWF to MP4 Converter
+# SWFT
 
 A modern replacement for the old "Swivel" app: converts Flash `.swf` cartoons
 (e.g. Homestar Runner Strong Bad Emails) into high-resolution `.mp4` files

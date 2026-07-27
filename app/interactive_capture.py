@@ -29,8 +29,23 @@ _HARNESS_TEMPLATE = """<!doctype html>
     margin:0; padding:0; background:#222; overflow:hidden; width:100%; height:100%;
     display:flex; align-items:center; justify-content:center;
   }}
-  #player-container {{ width: 100%; height: 100%; }}
-  ruffle-player {{ width: 100%; height: 100%; }}
+  /* flex-shrink/flex-grow: 0 is load-bearing - without it, flexbox itself
+     (not just our own width/height) can resize this box away from the
+     pinned recording resolution whenever the flex container is smaller,
+     which previously corrupted the actual recorded resolution during a
+     live splitter drag. Only our own explicit transform may resize this
+     box visually now. */
+  #player-container {{ width: 100%; height: 100%; overflow: hidden; flex-shrink: 0; flex-grow: 0; }}
+  /* !important beats whatever inline size Ruffle asserts on itself after
+     load (by default it sizes to the movie's own stage dimensions, not
+     its container, unless forced harder than a plain rule can be
+     overridden). */
+  ruffle-player {{
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+  }}
   #status {{
     position: fixed; top: 4px; left: 4px; color: #0f0; font-family: monospace;
     font-size: 12px; background: rgba(0,0,0,0.6); padding: 2px 6px; z-index: 9999;
@@ -49,10 +64,13 @@ _HARNESS_TEMPLATE = """<!doctype html>
 // this fixed, deliberate resolution for the recording's duration - but a
 // pinned pixel size can be bigger or smaller than the actual on-screen
 // viewport, so it's also visually scaled (via CSS transform, which doesn't
-// affect the canvas's real backing-store resolution) to letterbox-fit
-// within the viewport instead of overflowing past the window edge or
-// shrinking into a corner. The onstop handler below removes the scale and
-// lets it go responsive again afterward.
+// affect the canvas's real backing-store resolution, or its own flex-basis
+// layout size - see flex-shrink:0 above) to letterbox-fit within the
+// viewport instead of overflowing past the window edge. The scale is
+// recalculated on every resize (e.g. dragging the Source Monitor/File List
+// splitter) for the duration of the recording, so it keeps fitting live.
+// The onstop handler below removes the scale and lets it go responsive
+// again afterward.
 const RECORD_WIDTH = {width};
 const RECORD_HEIGHT = {height};
 
@@ -97,6 +115,22 @@ function setStatus(text) {{
   document.getElementById('status').textContent = text;
 }}
 
+// Re-fit the pinned-resolution container to the viewport whenever the Qt
+// panel is resized (e.g. the user drags the Source Monitor/File List
+// QSplitter mid-recording). Only touches the visual transform, never the
+// container's actual width/height, so the recorded resolution never moves.
+function applyRecordingScale() {{
+  const container = document.getElementById('player-container');
+  const scale = Math.min(window.innerWidth / RECORD_WIDTH, window.innerHeight / RECORD_HEIGHT);
+  container.style.transform = 'scale(' + scale + ')';
+}}
+
+window.addEventListener('resize', () => {{
+  if (window.__mediaRecorder && window.__mediaRecorder.state !== 'inactive') {{
+    applyRecordingScale();
+  }}
+}});
+
 function findCanvas() {{
   const player = document.querySelector('ruffle-player');
   if (player && player.shadowRoot) {{
@@ -113,8 +147,7 @@ window.startRecording = function() {{
   const container = document.getElementById('player-container');
   container.style.width = RECORD_WIDTH + 'px';
   container.style.height = RECORD_HEIGHT + 'px';
-  const scale = Math.min(window.innerWidth / RECORD_WIDTH, window.innerHeight / RECORD_HEIGHT);
-  container.style.transform = 'scale(' + scale + ')';
+  applyRecordingScale();
   setStatus('locking recording resolution...');
 
   // Ruffle's resize reaction to the container's new CSS size isn't

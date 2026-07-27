@@ -32,8 +32,17 @@ APP_ENTRY = ROOT / "app" / "gui.py"
 DIST = ROOT / "dist"
 RUFFLE_WEB = ROOT / "tools" / "ruffle-web"
 FFMPEG_BIN = ROOT / "tools" / "ffmpeg-bin"
+ASSETS = ROOT / "assets"
 
 APP_NAME = "SWFT"
+
+# Bundle icon per platform - PyInstaller needs a format each OS actually
+# understands (.icns/.ico); Linux .desktop-style icons aren't handled by
+# PyInstaller's --icon at all, so there's no entry for it here.
+ICON_BY_SYSTEM = {
+    "Darwin": ASSETS / "icon.icns",
+    "Windows": ASSETS / "icon.ico",
+}
 
 
 def run(cmd: list[str], **kwargs) -> None:
@@ -59,8 +68,13 @@ def main() -> None:
         str(ROOT / "app"),
         "--add-data",
         f"{RUFFLE_WEB}{data_sep}tools/ruffle-web",
-        str(APP_ENTRY),
+        "--add-data",
+        f"{ASSETS / 'icon.png'}{data_sep}assets",
     ]
+    icon = ICON_BY_SYSTEM.get(system)
+    if icon and icon.exists():
+        pyinstaller_cmd += ["--icon", str(icon)]
+    pyinstaller_cmd.append(str(APP_ENTRY))
     run(pyinstaller_cmd, cwd=ROOT)
 
     _bundle_ffmpeg(system)

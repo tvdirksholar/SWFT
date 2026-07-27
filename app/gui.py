@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QTimer, QUrl, Signal, Qt
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 
 import converter
 import interactive_capture
+import runtime_paths
 
 
 def _compute_export_mode(export_video: bool, export_audio: bool) -> str | None:
@@ -59,8 +61,6 @@ class AudioExportControls:
 
         self.audio_quality_combo = QComboBox()
         for key, preset in converter.AUDIO_QUALITY_PRESETS.items():
-            if key == "audio_draft":
-                continue
             self.audio_quality_combo.addItem(preset.name, userData=key)
 
         self.export_video_check = QCheckBox("Export Video")
@@ -120,10 +120,10 @@ class InteractiveCapturePanel(QWidget):
     capture_saved = Signal()
     capture_failed = Signal()
 
-    def __init__(self, audio_controls: AudioExportControls, parent=None):
+    def __init__(self, audio_controls: AudioExportControls, quality_key_getter, parent=None):
         super().__init__(parent)
         self.audio_controls = audio_controls
-        self.swf_path: Path | None = None
+        self.quality_key_getter = quality_key_getter
         self.output_path: Path | None = None
         self.audio_quality_key = "audio_high"
         self.export_mode = converter.EXPORT_VIDEO_AUDIO
@@ -133,6 +133,13 @@ class InteractiveCapturePanel(QWidget):
         self.server: interactive_capture.CaptureServer | None = None
 
         layout = QVBoxLayout(self)
+        # Without this, Qt auto-derives this widget's own minimum size from
+        # its children's minimumSizeHint() on every layout invalidation -
+        # including QWebEngineView's, which grows once real page content
+        # (the Ruffle player) is loaded. That propagated minimum is what
+        # was actually blocking the splitter from moving at all once a SWF
+        # was loaded: not a mouse-event issue, a hard size floor.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         toolbar = QHBoxLayout()
         self.record_btn = QPushButton("Start Recording")
@@ -151,6 +158,10 @@ class InteractiveCapturePanel(QWidget):
         layout.addLayout(toolbar)
 
         self.view = QWebEngineView()
+        # Defense-in-depth: never let the WebEngine view's own size hint
+        # push the top-level window's computed minimum size larger once
+        # real page content (the Ruffle player) is loaded into it.
+        self.view.setMinimumSize(1, 1)
         layout.addWidget(self.view, 1)
 
         # Connected once (not per load_swf call) so we never stack duplicate
@@ -170,7 +181,6 @@ class InteractiveCapturePanel(QWidget):
     def load_swf(
         self,
         swf_path: Path,
-        quality_key: str,
         audio_quality_key: str,
         export_mode: str,
         audio_format: str,
@@ -179,8 +189,6 @@ class InteractiveCapturePanel(QWidget):
     ) -> None:
         self.shutdown()
 
-        self.swf_path = swf_path
-        self.quality_key = quality_key
         self.audio_quality_key = audio_quality_key
         self.export_mode = export_mode
         self.audio_format = audio_format
@@ -244,12 +252,13 @@ class InteractiveCapturePanel(QWidget):
         webm_path = self.download_dir / "capture.webm"
         self.status_label.setText("Transcoding...")
         log_lines: list[str] = []
-        # Export Video/Export Audio/Audio Format are read live here (rather
-        # than the export_mode/audio_format cached at load_swf() time)
-        # because they're pure post-hoc ffmpeg options - the user can
-        # legitimately change their mind about them any time up until the
-        # actual transcode, unlike the recording resolution which is already
-        # baked into the capture that just finished.
+        # Quality/Export Video/Export Audio/Audio Format are read live here
+        # (rather than cached at load_swf() time) because they're pure
+        # post-hoc ffmpeg options - the user can legitimately change their
+        # mind about them any time up until the actual transcode, unlike
+        # the recording resolution which is already baked into the capture
+        # that just finished.
+        quality_key = self.quality_key_getter()
         export_mode = self.audio_controls.export_mode() or self.export_mode
         audio_format = self.audio_controls.audio_format_key()
         audio_quality_key = self.audio_controls.audio_quality_key()
@@ -258,7 +267,7 @@ class InteractiveCapturePanel(QWidget):
             converter.transcode_capture(
                 webm_path,
                 self.output_path,
-                self.quality_key,
+                quality_key,
                 log=log_lines.append,
                 audio_quality_key=audio_quality_key,
                 export_mode=export_mode,
@@ -311,7 +320,6 @@ class InteractiveCapturePanel(QWidget):
         so this also explicitly navigates away to actually stop it."""
         self.shutdown()
         self.view.setUrl(QUrl("about:blank"))
-        self.swf_path = None
         self.output_path = None
         self.clear_btn.setEnabled(False)
         self.record_btn.setEnabled(False)
@@ -335,7 +343,13 @@ class FileListTable(QTableWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("SWF to MP4 Converter")
+        self.setWindowTitle("SWFT")
+        # Explicitly requesting the native macOS fullscreen button
+        # (Qt.WindowType.WindowFullscreenButtonHint) was tried here and
+        # made things worse - it caused native fullscreen to push the
+        # window frame outside the monitor. Reverted; the app's own
+        # in-app Fullscreen button (on the Source Monitor toolbar) covers
+        # the same practical need without touching the OS window manager.
         self.resize(1200, 780)
         self.setAcceptDrops(True)
 
@@ -351,13 +365,24 @@ class MainWindow(QMainWindow):
         # --- Source Monitor: permanent central widget. Its own toolbar
         # (Start Recording / Fullscreen) is never hidden by anything, so
         # there's always a way back out of Fullscreen mode. ---
-        self.capture_panel = InteractiveCapturePanel(audio_controls=self.audio_controls, parent=self)
+        self.capture_panel = InteractiveCapturePanel(
+            audio_controls=self.audio_controls,
+            quality_key_getter=lambda: self.quality_combo.currentData(),
+            parent=self,
+        )
         self.capture_panel.fullscreen_clicked.connect(self.on_toggle_fullscreen)
         self.capture_panel.cleared.connect(self._on_monitor_cleared)
         self.capture_panel.recording_started.connect(lambda: self._set_status_for_loaded("processing"))
         self.capture_panel.capture_saved.connect(lambda: self._set_status_for_loaded("completed"))
         self.capture_panel.capture_failed.connect(lambda: self._set_status_for_loaded("pending"))
         self.capture_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # Belt-and-suspenders: this is the actual widget the splitter
+        # queries for a minimum size, so pin it directly too.
+        self.capture_panel.setMinimumSize(1, 1)
+        # Loading a SWF has been observed to push the window off-screen
+        # mid-session (not just at startup) - re-validate after every load
+        # completes, not only once in _restore_layout().
+        self.capture_panel.view.loadFinished.connect(self._ensure_window_on_screen)
 
         central = QWidget()
         central_layout = QVBoxLayout(central)
@@ -371,6 +396,16 @@ class MainWindow(QMainWindow):
         self.top_splitter.addWidget(self.capture_panel)
         self.top_splitter.addWidget(self.file_list_widget)
         self.top_splitter.setSizes([800, 400])
+        # QWebEngineView renders via its own native compositor surface,
+        # which can occlude a default-width (~4px) handle right at the
+        # boundary and make it hard to grab - worse while the movie inside
+        # it is actively playing/repainting. Widen the handle and make it
+        # visible so there's real margin to grab reliably.
+        self.top_splitter.setHandleWidth(10)
+        self.top_splitter.setStyleSheet(
+            "QSplitter::handle { background-color: palette(mid); }"
+            "QSplitter::handle:hover { background-color: palette(highlight); }"
+        )
 
         self.controls_widget = self._build_controls_widget()
 
@@ -443,8 +478,6 @@ class MainWindow(QMainWindow):
         quality_row.addWidget(QLabel("Quality:"))
         self.quality_combo = QComboBox()
         for key, preset in converter.QUALITY_PRESETS.items():
-            if key == "draft_preview":
-                continue
             self.quality_combo.addItem(preset.name, userData=key)
         quality_row.addWidget(self.quality_combo)
         quality_row.addWidget(QLabel("Resolution:"))
@@ -452,6 +485,7 @@ class MainWindow(QMainWindow):
         for key in converter.RESOLUTION_PRESETS:
             self.resolution_combo.addItem(key, userData=key)
         self.resolution_combo.setCurrentText("1080p (1920x1080)")
+        self.resolution_combo.currentIndexChanged.connect(self._on_resolution_changed)
         quality_row.addWidget(self.resolution_combo)
         self.audio_controls.add_to_layout(quality_row)
         quality_row.addStretch(1)
@@ -469,9 +503,31 @@ class MainWindow(QMainWindow):
         geometry = settings.value("mainWindowGeometry")
         if geometry is not None:
             self.restoreGeometry(geometry)
+            if not self._fits_on_a_screen(self.frameGeometry()):
+                # Saved geometry is from a monitor arrangement that no
+                # longer exists (e.g. an external display got disconnected)
+                # - restoring it would leave part or all of the window
+                # off-screen. Fall back to a sane default instead.
+                self.resize(1200, 780)
+                self._center_on_primary_screen()
         top_state = settings.value("topSplitterState")
         if top_state is not None:
             self.top_splitter.restoreState(top_state)
+
+    @staticmethod
+    def _fits_on_a_screen(rect) -> bool:
+        return any(screen.availableGeometry().intersects(rect) for screen in QGuiApplication.screens())
+
+    def _center_on_primary_screen(self) -> None:
+        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
+        frame = self.frameGeometry()
+        frame.moveCenter(screen_geo.center())
+        self.move(frame.topLeft())
+
+    def _ensure_window_on_screen(self, *_args) -> None:
+        if not self._fits_on_a_screen(self.frameGeometry()):
+            self.resize(1200, 780)
+            self._center_on_primary_screen()
 
     # -- Fullscreen (expand monitor within the window) --
     def on_toggle_fullscreen(self) -> None:
@@ -560,8 +616,20 @@ class MainWindow(QMainWindow):
         swf_path = self.input_files[row]
         if swf_path == self._loaded_monitor_path:
             return
+        self._load_monitor(swf_path)
 
-        if self.capture_panel.has_active_recording():
+    def _on_resolution_changed(self) -> None:
+        # Resolution is baked into the live capture pipeline at load time
+        # (it sizes the actual recording canvas), unlike Quality/Export
+        # Video/Export Audio/Audio Format which are read live at Stop &
+        # Save - so picking up a new Resolution requires reloading the
+        # monitor. Only do this if nothing would be discarded by it.
+        if self._loaded_monitor_path is None or self.capture_panel.has_active_recording():
+            return
+        self._load_monitor(self._loaded_monitor_path, force=True)
+
+    def _load_monitor(self, swf_path: Path, force: bool = False) -> None:
+        if not force and self.capture_panel.has_active_recording():
             reply = QMessageBox.question(
                 self,
                 "Recording in progress",
@@ -579,15 +647,12 @@ class MainWindow(QMainWindow):
         out_dir = self.output_dir if self.output_dir else swf_path.parent / "Converted"
         ext = _output_extension(export_mode, audio_format)
         out_path = out_dir / (swf_path.stem + "_interactive" + ext)
-        quality_key = self.quality_combo.currentData()
         audio_quality_key = self.audio_controls.audio_quality_key()
 
         resolution_key = self.resolution_combo.currentData()
 
         self._loaded_monitor_path = swf_path
-        self.capture_panel.load_swf(
-            swf_path, quality_key, audio_quality_key, export_mode, audio_format, out_path, resolution_key
-        )
+        self.capture_panel.load_swf(swf_path, audio_quality_key, export_mode, audio_format, out_path, resolution_key)
 
     def _add_files(self, files: list[Path]) -> None:
         for f in files:
@@ -631,8 +696,11 @@ class MainWindow(QMainWindow):
 
 def main() -> None:
     app = QApplication(sys.argv)
-    app.setOrganizationName("SWF2MP4Converter")
-    app.setApplicationName("SWF to MP4 Converter")
+    app.setOrganizationName("SWFT")
+    app.setApplicationName("SWFT")
+    icon_path = runtime_paths.icon_path()
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

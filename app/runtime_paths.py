@@ -26,7 +26,7 @@ def is_frozen() -> bool:
 
 
 def data_root() -> Path:
-    """Base directory for bundled data files (tools/ruffle-web)."""
+    """Base directory for bundled data files (tools/ruffle-web, assets/icon.png)."""
     if is_frozen():
         if platform.system() == "Darwin":
             return Path(sys.executable).resolve().parent.parent / "Resources"
@@ -49,3 +49,10 @@ def ffmpeg_path() -> str:
     if candidate.exists():
         return str(candidate)
     return "ffmpeg"
+
+
+def icon_path() -> Path:
+    """Path to the app icon (assets/icon.png), for setting the window/taskbar
+    icon at runtime - distinct from the platform bundle icon (assets/icon.icns,
+    assets/icon.ico) that packaging/build.py passes to PyInstaller directly."""
+    return data_root() / "assets" / "icon.png"
