@@ -106,15 +106,24 @@ generic "command failed" message.
 
 **Prebuilt app (macOS Apple Silicon, Windows, Linux):** grab the latest
 build for your platform from the
-[v1.0.0 Release](https://github.com/tvdirksholar/SWFT/releases/tag/v1.0.0) -
+[Latest Release](https://github.com/tvdirksholar/SWFT/releases/latest) -
 no Python, no Homebrew, nothing else to install. ffmpeg and the Ruffle web
-player are bundled inside.
+player are bundled inside. (Always links to whatever's newest - don't reuse
+an old direct link to a specific version tag, since old browser tabs/bookmarks
+won't auto-update to point at new releases.)
 
 - **macOS**: open the `.dmg`, drag SWFT into Applications. The app isn't
   code-signed/notarized (that requires a paid Apple Developer account), so
-  macOS will refuse to open it with a plain double-click the first time -
-  right-click (or Control-click) the app and choose **Open** instead, then
-  confirm. You only need to do this once.
+  macOS will refuse to open it with a plain double-click the first time.
+  Try right-click (or Control-click) the app and choose **Open** instead,
+  then confirm - this still works on some macOS versions. If you instead
+  get a **"SWFT is damaged and can't be opened"** dialog, that's normal
+  Gatekeeper behavior for an unsigned app on newer macOS (Sequoia/Tahoe),
+  not an actually-corrupt download - open Terminal and run:
+  ```
+  xattr -cr /Applications/SWFT.app
+  ```
+  then open it normally. You only need to do this once.
 - **Windows**: unzip and run `SWFT.exe` inside the extracted folder.
 - **Linux**: extract the `.tar.gz` and run the `SWFT` executable inside.
 
